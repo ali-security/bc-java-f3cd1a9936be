@@ -502,7 +502,65 @@ public class NistCertPathReviewerTest
                 "CertPathReviewer.invalidPolicy",
                 "Path processing failed on policy.");
     }
-    
+
+    //
+    // 4.13 Name Constraints - the constraints imposed by the CA must also be applied to the
+    // end-entity (target) certificate, RFC 5280 sec. 6.1.3 (b) and (c).
+    //
+    public void testValidDNnameConstraintsTest1()
+        throws Exception
+    {
+        doAcceptingTest(TRUST_ANCHOR_ROOT_CERTIFICATE,
+                new String[] { "nameConstraintsDN1CACert", "ValidDNnameConstraintsTest1EE" },
+                new String[] { TRUST_ANCHOR_ROOT_CRL, "nameConstraintsDN1CACRL" });
+    }
+
+    public void testInvalidDNnameConstraintsTest2()
+        throws Exception
+    {
+        doErrorIdTest(TRUST_ANCHOR_ROOT_CERTIFICATE,
+                new String[] { "nameConstraintsDN1CACert", "InvalidDNnameConstraintsTest2EE" },
+                new String[] { TRUST_ANCHOR_ROOT_CRL, "nameConstraintsDN1CACRL" },
+                0,
+                "CertPathReviewer.notPermittedDN");
+    }
+
+    public void testValidRFC822nameConstraintsTest21()
+        throws Exception
+    {
+        doAcceptingTest(TRUST_ANCHOR_ROOT_CERTIFICATE,
+                new String[] { "nameConstraintsRFC822CA1Cert", "ValidRFC822nameConstraintsTest21EE" },
+                new String[] { TRUST_ANCHOR_ROOT_CRL, "nameConstraintsRFC822CA1CRL" });
+    }
+
+    public void testInvalidRFC822nameConstraintsTest22()
+        throws Exception
+    {
+        doErrorIdTest(TRUST_ANCHOR_ROOT_CERTIFICATE,
+                new String[] { "nameConstraintsRFC822CA1Cert", "InvalidRFC822nameConstraintsTest22EE" },
+                new String[] { TRUST_ANCHOR_ROOT_CRL, "nameConstraintsRFC822CA1CRL" },
+                0,
+                "CertPathReviewer.notPermittedEmail");
+    }
+
+    public void testValidDNSnameConstraintsTest30()
+        throws Exception
+    {
+        doAcceptingTest(TRUST_ANCHOR_ROOT_CERTIFICATE,
+                new String[] { "nameConstraintsDNS1CACert", "ValidDNSnameConstraintsTest30EE" },
+                new String[] { TRUST_ANCHOR_ROOT_CRL, "nameConstraintsDNS1CACRL" });
+    }
+
+    public void testInvalidDNSnameConstraintsTest31()
+        throws Exception
+    {
+        doErrorIdTest(TRUST_ANCHOR_ROOT_CERTIFICATE,
+                new String[] { "nameConstraintsDNS1CACert", "InvalidDNSnameConstraintsTest31EE" },
+                new String[] { TRUST_ANCHOR_ROOT_CRL, "nameConstraintsDNS1CACRL" },
+                0,
+                "CertPathReviewer.notPermittedEmail");
+    }
+
     /** Depth-first search of the valid-policy-tree for a node bearing {@code oid}. */
     private static boolean containsPolicy(PolicyNode node, String oid)
     {
@@ -568,7 +626,29 @@ public class NistCertPathReviewerTest
             assertEquals(message,msg.getText(Locale.ENGLISH,TimeZone.getTimeZone("GMT")).replace("Greenwich Mean Time", "GMT").replace(NNBSP, " "));
         }
     }
-    
+
+    private void doErrorIdTest(
+        String      trustAnchor,
+        String[]    certs,
+        String[]    crls,
+        int         index,
+        String      messageId)
+        throws Exception
+    {
+        PKIXCertPathReviewer result = doTest(trustAnchor, certs, crls);
+        if (result.isValidCertPath())
+        {
+            fail("path accepted when should be rejected");
+        }
+        else
+        {
+            List errors = result.getErrors(index);
+            assertFalse("no error reported for certificate " + index, errors.isEmpty());
+            ErrorBundle msg = (ErrorBundle) errors.iterator().next();
+            assertEquals(messageId,msg.getId());
+        }
+    }
+
     private void doErrorTest(
         String      trustAnchor,
         String[]    certs,
