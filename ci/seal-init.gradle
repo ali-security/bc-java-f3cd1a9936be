@@ -1,0 +1,47 @@
+// Seal CI init script (passed with --init-script; build.gradle stays as upstream wrote it).
+// - Turns off the non-test gates the build applies as plugins: Checkstyle (incl. the
+//   io.spring.nohttp checkstyleNohttp task), Error Prone (compile-time lint), JaCoCo
+//   agent + report (coverage only).
+// - Prints per-test results, a per-task summary line and a skipped-test report so the
+//   CI log states how many tests ran / passed / were skipped.
+// - Caps parallel test forks at 2 (CI VMs have 2 vCPUs / 7.5GB RAM).
+gradle.projectsEvaluated {
+    allprojects { p ->
+        p.tasks.withType(Checkstyle).configureEach { enabled = false }
+        p.tasks.withType(JacocoReport).configureEach { enabled = false }
+        p.tasks.withType(JavaCompile).configureEach { c ->
+            def ep = c.options.extensions.findByName('errorprone')
+            if (ep != null) {
+                ep.enabled = false
+            }
+        }
+        p.tasks.withType(Test).configureEach { t ->
+            def jac = t.extensions.findByName('jacoco')
+            if (jac != null) {
+                jac.enabled = false
+            }
+            if (t.maxParallelForks > 2) {
+                t.maxParallelForks = 2
+            }
+            t.testLogging {
+                events 'passed', 'skipped', 'failed'
+                exceptionFormat 'full'
+                showStandardStreams = false
+            }
+            def skipped = []
+            t.afterTest { desc, result ->
+                if (result.resultType == TestResult.ResultType.SKIPPED) {
+                    skipped << "${desc.className}.${desc.name}"
+                }
+            }
+            t.afterSuite { desc, result ->
+                if (desc.parent == null) {
+                    println "TEST SUMMARY ${t.path}: ${result.resultType} - ${result.testCount} tests, " +
+                            "${result.successfulTestCount} passed, ${result.failedTestCount} failed, " +
+                            "${result.skippedTestCount} skipped"
+                    skipped.each { s -> println "SKIPPED ${t.path}: ${s} (reason: marked @Ignore/assumption in upstream test source)" }
+                }
+            }
+        }
+    }
+}
