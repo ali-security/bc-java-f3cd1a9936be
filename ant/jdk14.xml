@@ -205,6 +205,7 @@
                 <exclude name="**/cert/test/X509CertificateReviewerTest.java"/>
                 <exclude name="**/pkix/test/QcStatementReviewerTest.java"/>
                 <exclude name="**/pkix/test/RevocationTest.java"/>
+                <exclude name="**/pkix/test/PKIXCertPathReviewerCrlDistPointTest.java"/>
                 <exclude name="**/TimeStampTokenInfoUnitTest.java"/>
                 <exclude name="**/cms/test/AnnotatedKeyTest.java"/>
                 <exclude name="**/cms/test/GOSTR3410_2012_256CmsSignVerifyDetached.java"/>
