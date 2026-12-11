@@ -5,8 +5,13 @@ import java.security.Security;
 
 import junit.framework.TestCase;
 import org.bouncycastle.asn1.DERNull;
+import org.bouncycastle.asn1.DEROctetString;
+import org.bouncycastle.asn1.misc.MiscObjectIdentifiers;
+import org.bouncycastle.asn1.misc.ScryptParams;
 import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
 import org.bouncycastle.asn1.pkcs.EncryptedPrivateKeyInfo;
+import org.bouncycastle.asn1.pkcs.EncryptionScheme;
+import org.bouncycastle.asn1.pkcs.KeyDerivationFunc;
 import org.bouncycastle.asn1.pkcs.PBES2Parameters;
 import org.bouncycastle.asn1.pkcs.PBKDF2Params;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
@@ -339,6 +344,103 @@ public class PKCS8Test
         PrivateKeyInfo pkInfo = info.decryptPrivateKeyInfo(new JcePKCSPBEInputDecryptorProviderBuilder().setProvider("BC").build("Rabbit".toCharArray()));
 
         assertTrue(Arrays.areEqual(scryptKey, pkInfo.getEncoded()));
+    }
+
+    // The scrypt cost parameters of a PBES2-protected key travel in the unauthenticated
+    // EncryptedPrivateKeyInfo, so they are bounded before the (memory/CPU intensive) derivation.
+    // Under the default budget (PBE_MAX_SCRYPT_MEMORY, 1 GiB) an attacker-chosen N, r or p is
+    // refused outright - the ciphertext here is junk, as no key is ever derived.
+    public void testScryptCostBoundDefault()
+        throws Exception
+    {
+        // N = 2^21, r = 8: 2 GiB of working memory
+        checkScryptRejected(scryptProtected(1 << 21, 8, 1), "scrypt cost parameters require more than 1073741824 bytes");
+        // N = 2^30, r = 8: 1 TiB of working memory
+        checkScryptRejected(scryptProtected(1 << 30, 8, 1), "scrypt cost parameters require more than 1073741824 bytes");
+        // p beyond the budget (128 * r * p bytes for the B array)
+        checkScryptRejected(scryptProtected(2, 1, 8388609), "scrypt cost parameters require more than 1073741824 bytes");
+        // oversized block size
+        checkScryptRejected(scryptProtected(16, 1025, 1), "scrypt block size (1025) greater than 1024");
+        // zero / negative / out-of-range parameters
+        checkScryptRejected(scryptProtected(0, 8, 1), "invalid scrypt parameters");
+        checkScryptRejected(scryptProtected(16, 0, 1), "invalid scrypt parameters");
+        checkScryptRejected(scryptProtected(16, 8, 0), "invalid scrypt parameters");
+        checkScryptRejected(scryptProtected(16, 8, -1), "invalid scrypt parameters");
+    }
+
+    // The parallelization parameter p sizes scrypt's B array (~128 * r * p bytes) and drives the
+    // number of SMix rounds, so it is bounded against the same budget as N. The budget is lowered
+    // here so the over-limit key is still cheap to derive without the check.
+    public void testScryptParallelizationBound()
+        throws Exception
+    {
+        String old = System.getProperty(Properties.PBE_MAX_SCRYPT_MEMORY);
+        // 1 MiB: with r = 8 this allows N and p up to 1024 each
+        System.setProperty(Properties.PBE_MAX_SCRYPT_MEMORY, "1048576");
+        try
+        {
+            // a properly encrypted key whose p is one over the budget is refused before deriving
+            checkScryptRejected(scryptEncrypted(16, 8, 1025), "scrypt cost parameters require more than 1048576 bytes");
+            // and so is one whose N is one step over it
+            checkScryptRejected(scryptEncrypted(2048, 8, 1), "scrypt cost parameters require more than 1048576 bytes");
+
+            // at the boundary the key still decrypts
+            PrivateKeyInfo pkInfo = scryptEncrypted(16, 8, 1024).decryptPrivateKeyInfo(
+                new JcePKCSPBEInputDecryptorProviderBuilder().setProvider("BC").build("Rabbit".toCharArray()));
+            assertTrue(Arrays.areEqual(scryptKey, pkInfo.getEncoded()));
+
+            pkInfo = scryptEncrypted(1024, 8, 1).decryptPrivateKeyInfo(
+                new JcePKCSPBEInputDecryptorProviderBuilder().setProvider("BC").build("Rabbit".toCharArray()));
+            assertTrue(Arrays.areEqual(scryptKey, pkInfo.getEncoded()));
+        }
+        finally
+        {
+            if (old == null)
+            {
+                System.clearProperty(Properties.PBE_MAX_SCRYPT_MEMORY);
+            }
+            else
+            {
+                System.setProperty(Properties.PBE_MAX_SCRYPT_MEMORY, old);
+            }
+        }
+    }
+
+    private static PKCS8EncryptedPrivateKeyInfo scryptProtected(int n, int r, int p)
+    {
+        ScryptParams params = new ScryptParams(new byte[16], n, r, p, 32);
+        PBES2Parameters pbes2 = new PBES2Parameters(
+            new KeyDerivationFunc(MiscObjectIdentifiers.id_scrypt, params),
+            new EncryptionScheme(NISTObjectIdentifiers.id_aes256_CBC, new DEROctetString(new byte[16])));
+
+        return new PKCS8EncryptedPrivateKeyInfo(new EncryptedPrivateKeyInfo(
+            new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBES2, pbes2), new byte[64]));
+    }
+
+    private static PKCS8EncryptedPrivateKeyInfo scryptEncrypted(int n, int r, int p)
+        throws Exception
+    {
+        PKCS8EncryptedPrivateKeyInfoBuilder bldr = new PKCS8EncryptedPrivateKeyInfoBuilder(scryptKey);
+
+        PBKDFConfig scrypt = new ScryptConfig.Builder(n, r, p).withSaltLength(20).build();
+
+        return bldr.build(
+            new JcePKCSPBEOutputEncryptorBuilder(scrypt, NISTObjectIdentifiers.id_aes256_CBC)
+                .setProvider("BC")
+                .build("Rabbit".toCharArray()));
+    }
+
+    private static void checkScryptRejected(PKCS8EncryptedPrivateKeyInfo info, String expected)
+    {
+        try
+        {
+            info.decryptPrivateKeyInfo(new JcePKCSPBEInputDecryptorProviderBuilder().setProvider("BC").build("Rabbit".toCharArray()));
+            fail("excessive scrypt cost accepted: expected " + expected);
+        }
+        catch (PKCSException e)
+        {
+            assertTrue(e.getMessage(), e.getMessage().indexOf(expected) >= 0);
+        }
     }
 
     private static int getJvmVersion()

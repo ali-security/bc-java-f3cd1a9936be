@@ -1581,6 +1581,43 @@ public class BCFKSStoreTest
                     e.getMessage().indexOf("keyLength") >= 0);
             }
         }
+
+        // the scrypt MAC derivation takes its output size from the same field
+        byte[] scryptEnc = doStoreUsingStoreParameter(new ScryptConfig.Builder(1024, 8, 1)
+            .withSaltLength(20).build());
+
+        ObjectStore scryptStore = ObjectStore.getInstance(scryptEnc);
+        PbkdMacIntegrityCheck scryptCheck = PbkdMacIntegrityCheck.getInstance(scryptStore.getIntegrityCheck().getIntegrityCheck());
+        ScryptParams sParams = ScryptParams.getInstance(scryptCheck.getPbkdAlgorithm().getParameters());
+
+        checkTamperedMacKdf(scryptStore, scryptCheck, new KeyDerivationFunc(MiscObjectIdentifiers.id_scrypt,
+            new ScryptParams(sParams.getSalt(), sParams.getCostParameter().intValue(), sParams.getBlockSize().intValue(),
+                sParams.getParallelizationParameter().intValue(), 1025)),
+            "keyLength (1025) greater than 1024");
+    }
+
+    // Replace the integrity-check KDF of a BCFKS encoding and confirm the load is refused, with
+    // the expected message, before the MAC is checked.
+    private void checkTamperedMacKdf(ObjectStore store, PbkdMacIntegrityCheck macCheck, KeyDerivationFunc kdf,
+        String expected)
+        throws Exception
+    {
+        PbkdMacIntegrityCheck rebuilt = new PbkdMacIntegrityCheck(macCheck.getMacAlgorithm(), kdf, macCheck.getMac());
+
+        // these fixtures are password-protected, so the store data is the encrypted form
+        byte[] tampered = new ObjectStore(EncryptedObjectStoreData.getInstance(store.getStoreData()),
+            new ObjectStoreIntegrityCheck(rebuilt)).getEncoded(ASN1Encoding.DER);
+
+        try
+        {
+            KeyStore ks = KeyStore.getInstance("BCFKS", "BC");
+            ks.load(new ByteArrayInputStream(tampered), testPassword);
+            fail("tampered BCFKS MAC KDF accepted: expected " + expected);
+        }
+        catch (IOException e)
+        {
+            isTrue("unexpected message: " + e.getMessage(), e.getMessage().indexOf(expected) >= 0);
+        }
     }
 
     // Rewrite the keyLength in the integrity-check PBKDF2 parameters of a BCFKS encoding.

@@ -106,6 +106,63 @@ public class PKCS12UtilTest
         }
     }
 
+    // The PBKDF2 keyLength of a PBMAC1 MacData sizes the MAC key derivation and is read from the
+    // PFX before its MAC has been checked, so convertToDefiniteLength has to bound it before
+    // deriving; it is also multiplied by 8, which overflows for a large enough value.
+    public void testConvertToDefiniteLength_PBMAC1_KeyLengthBound()
+        throws Exception
+    {
+        BcPKCS12PBMac1CalculatorBuilder mac1Builder = new BcPKCS12PBMac1CalculatorBuilder(new PBMAC1Params(
+            new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBKDF2,
+                new PBKDF2Params(Strings.toByteArray("saltsalt"), 1024, 32,
+                    new AlgorithmIdentifier(PKCSObjectIdentifiers.id_hmacWithSHA256))),
+            new AlgorithmIdentifier(PKCSObjectIdentifiers.id_hmacWithSHA512)));
+
+        byte[] pfxBytes = buildPfx(mac1Builder).getEncoded();
+
+        // 268435456 makes keyLength * 8 overflow to a negative bit count
+        int[] hostile = { 1025, 268435456 };
+        for (int i = 0; i != hostile.length; i++)
+        {
+            try
+            {
+                org.bouncycastle.pkcs.util.PKCS12Util
+                    .convertToDefiniteLength(withPBMac1KeyLength(pfxBytes, hostile[i]), passwd, "BC");
+                fail("excessive PBMAC1 keyLength accepted: " + hostile[i]);
+            }
+            catch (java.io.IOException e)
+            {
+                assertTrue("unexpected message: " + e.getMessage(),
+                    e.getMessage().indexOf("keyLength " + hostile[i] + " greater than 1024") >= 0);
+            }
+        }
+
+        // the untouched PFX still converts
+        org.bouncycastle.pkcs.util.PKCS12Util.convertToDefiniteLength(pfxBytes, passwd, "BC");
+    }
+
+    // Rewrite the PBKDF2 keyLength in the PBMAC1 MacData of a PFX encoding.
+    private static byte[] withPBMac1KeyLength(byte[] pfxEnc, int keyLength)
+        throws Exception
+    {
+        org.bouncycastle.asn1.pkcs.Pfx pfx = org.bouncycastle.asn1.pkcs.Pfx.getInstance(pfxEnc);
+        org.bouncycastle.asn1.pkcs.MacData mData = pfx.getMacData();
+        org.bouncycastle.asn1.x509.DigestInfo dInfo = mData.getMac();
+        PBMAC1Params pbmac1Params = PBMAC1Params.getInstance(dInfo.getAlgorithmId().getParameters());
+        PBKDF2Params kdfParams = PBKDF2Params.getInstance(pbmac1Params.getKeyDerivationFunc().getParameters());
+
+        PBKDF2Params rewritten = new PBKDF2Params(kdfParams.getSalt(), kdfParams.getIterationCount().intValue(),
+            keyLength, kdfParams.getPrf());
+        PBMAC1Params rebuilt = new PBMAC1Params(
+            new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBKDF2, rewritten), pbmac1Params.getMessageAuthScheme());
+
+        org.bouncycastle.asn1.pkcs.MacData macData = new org.bouncycastle.asn1.pkcs.MacData(
+            new org.bouncycastle.asn1.x509.DigestInfo(new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBMAC1, rebuilt), dInfo.getDigest()),
+            mData.getSalt(), mData.getIterationCount().intValue());
+
+        return new org.bouncycastle.asn1.pkcs.Pfx(pfx.getAuthSafe(), macData).getEncoded();
+    }
+
     private static PKCS12PfxPdu buildPfx(
         org.bouncycastle.pkcs.PKCS12MacCalculatorBuilder macBuilder)
         throws Exception

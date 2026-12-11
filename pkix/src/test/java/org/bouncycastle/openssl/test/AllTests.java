@@ -16,8 +16,18 @@ import junit.framework.Test;
 import junit.framework.TestCase;
 import junit.framework.TestSuite;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.DEROctetString;
+import org.bouncycastle.asn1.misc.MiscObjectIdentifiers;
+import org.bouncycastle.asn1.misc.ScryptParams;
+import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
+import org.bouncycastle.asn1.pkcs.EncryptedPrivateKeyInfo;
+import org.bouncycastle.asn1.pkcs.EncryptionScheme;
+import org.bouncycastle.asn1.pkcs.KeyDerivationFunc;
+import org.bouncycastle.asn1.pkcs.PBES2Parameters;
+import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
+import org.bouncycastle.crypto.util.ScryptConfig;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.openssl.PEMParser;
 import org.bouncycastle.openssl.PKCS8Generator;
@@ -28,8 +38,11 @@ import org.bouncycastle.openssl.jcajce.JceOpenSSLPKCS8DecryptorProviderBuilder;
 import org.bouncycastle.openssl.jcajce.JceOpenSSLPKCS8EncryptorBuilder;
 import org.bouncycastle.operator.OperatorCreationException;
 import org.bouncycastle.pkcs.PKCS8EncryptedPrivateKeyInfo;
+import org.bouncycastle.pkcs.PKCS8EncryptedPrivateKeyInfoBuilder;
 import org.bouncycastle.pkcs.PKCSException;
+import org.bouncycastle.pkcs.jcajce.JcePKCSPBEOutputEncryptorBuilder;
 import org.bouncycastle.test.PrintTestResult;
+import org.bouncycastle.util.Properties;
 import org.bouncycastle.util.encoders.Base64;
 import org.bouncycastle.util.test.SimpleTestResult;
 
@@ -229,6 +242,97 @@ public class
                 .build("Rabbit".toCharArray()));
 
         assertTrue(org.bouncycastle.util.Arrays.areEqual(expected, pkInfo.getEncoded()));
+    }
+
+    /**
+     * The scrypt parallelization parameter p of a PBES2-protected PEM key sizes scrypt's B array
+     * (~128 * r * p bytes) and drives the number of SMix rounds, and like N it travels in the
+     * unauthenticated container, so it has to be bounded against PBE_MAX_SCRYPT_MEMORY before
+     * the derivation runs.
+     */
+    public void testScryptOpenSSLDecryptorParallelizationBound()
+        throws Exception
+    {
+        if (Security.getProvider("BC") == null)
+        {
+            Security.addProvider(new BouncyCastleProvider());
+        }
+
+        // default budget (1 GiB): p beyond it is refused outright - the ciphertext is junk, as no
+        // key is ever derived
+        checkOpenSSLScryptRejected(scryptProtected(2, 1, 8388609),
+            "scrypt cost parameters require more than 1073741824 bytes");
+        checkOpenSSLScryptRejected(scryptProtected(16, 8, 0), "invalid scrypt parameters");
+
+        byte[] keyEnc = Base64.decode(
+            "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg4RaNK5CuHY3CXr9f" +
+            "/CdVgOhEurMohrQmWbbLZK4ZInyhRANCAARs2WMV6UMlLjLaoc0Dsdnj4Vlffc9T" +
+            "t48lJU0RiCzXc280Vg/H5fm1xAP1B7UnIVcBqgDHDcfqWm1h/xSeCHXS");
+
+        String old = System.getProperty(Properties.PBE_MAX_SCRYPT_MEMORY);
+        // 1 MiB: with r = 8 this allows N and p up to 1024 each
+        System.setProperty(Properties.PBE_MAX_SCRYPT_MEMORY, "1048576");
+        try
+        {
+            // a properly encrypted key whose p is one over the budget is refused before deriving
+            checkOpenSSLScryptRejected(scryptEncrypted(keyEnc, 16, 8, 1025),
+                "scrypt cost parameters require more than 1048576 bytes");
+
+            // at the boundary the key still decrypts
+            PrivateKeyInfo pkInfo = scryptEncrypted(keyEnc, 16, 8, 1024).decryptPrivateKeyInfo(
+                new JceOpenSSLPKCS8DecryptorProviderBuilder().setProvider("BC").build("Rabbit".toCharArray()));
+            assertTrue(org.bouncycastle.util.Arrays.areEqual(keyEnc, pkInfo.getEncoded()));
+        }
+        finally
+        {
+            if (old == null)
+            {
+                System.clearProperty(Properties.PBE_MAX_SCRYPT_MEMORY);
+            }
+            else
+            {
+                System.setProperty(Properties.PBE_MAX_SCRYPT_MEMORY, old);
+            }
+        }
+    }
+
+    private static PKCS8EncryptedPrivateKeyInfo scryptProtected(int n, int r, int p)
+    {
+        ScryptParams params = new ScryptParams(new byte[16], n, r, p, 32);
+        PBES2Parameters pbes2 = new PBES2Parameters(
+            new KeyDerivationFunc(MiscObjectIdentifiers.id_scrypt, params),
+            new EncryptionScheme(NISTObjectIdentifiers.id_aes256_CBC, new DEROctetString(new byte[16])));
+
+        return new PKCS8EncryptedPrivateKeyInfo(new EncryptedPrivateKeyInfo(
+            new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBES2, pbes2), new byte[64]));
+    }
+
+    private static PKCS8EncryptedPrivateKeyInfo scryptEncrypted(byte[] keyEnc, int n, int r, int p)
+        throws Exception
+    {
+        return new PKCS8EncryptedPrivateKeyInfoBuilder(keyEnc).build(
+            new JcePKCSPBEOutputEncryptorBuilder(new ScryptConfig.Builder(n, r, p).withSaltLength(20).build(),
+                NISTObjectIdentifiers.id_aes256_CBC)
+                .setProvider("BC")
+                .build("Rabbit".toCharArray()));
+    }
+
+    private static void checkOpenSSLScryptRejected(PKCS8EncryptedPrivateKeyInfo info, String expected)
+    {
+        try
+        {
+            info.decryptPrivateKeyInfo(
+                new JceOpenSSLPKCS8DecryptorProviderBuilder().setProvider("BC").build("Rabbit".toCharArray()));
+            fail("excessive scrypt cost accepted: expected " + expected);
+        }
+        catch (PKCSException e)
+        {
+            assertTrue(e.getMessage(), e.getMessage().indexOf(expected) >= 0);
+        }
+        catch (OperatorCreationException e)
+        {
+            fail("unexpected exception: " + e);
+        }
     }
 
     public void testPKCS8PlainNew()

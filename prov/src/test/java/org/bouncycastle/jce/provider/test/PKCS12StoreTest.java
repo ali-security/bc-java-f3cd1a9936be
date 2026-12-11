@@ -40,6 +40,8 @@ import org.bouncycastle.asn1.pkcs.ContentInfo;
 import org.bouncycastle.asn1.pkcs.EncryptedData;
 import org.bouncycastle.asn1.pkcs.EncryptedPrivateKeyInfo;
 import org.bouncycastle.asn1.pkcs.MacData;
+import org.bouncycastle.asn1.pkcs.PBKDF2Params;
+import org.bouncycastle.asn1.pkcs.PBMAC1Params;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.pkcs.Pfx;
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
@@ -48,6 +50,7 @@ import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x500.X500NameBuilder;
 import org.bouncycastle.asn1.x500.style.BCStyle;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
+import org.bouncycastle.asn1.x509.DigestInfo;
 import org.bouncycastle.asn1.x509.KeyPurposeId;
 import org.bouncycastle.internal.asn1.misc.MiscObjectIdentifiers;
 import org.bouncycastle.jcajce.PKCS12StoreParameter;
@@ -2612,6 +2615,63 @@ public class PKCS12StoreTest
         }
     }
 
+    // The PBKDF2 keyLength of an RFC 9579 PBMAC1 MacData sizes the MAC key derivation and is read
+    // from the PFX before its MAC has been checked, so it has to be bounded before deriving. It is
+    // also multiplied by 8 to give a bit count, which overflows for a large enough value. Both
+    // PKCS#12 keystore SPIs (PKCS12 and PKCS12-PBMAC1) take the value from the same field.
+    private void testPBMac1KeyLengthBound()
+        throws Exception
+    {
+        final char[] password = "1234".toCharArray();
+        String[] storeTypes = { "PKCS12", "PKCS12-PBMAC1" };
+        // 268435456 makes keyLength * 8 overflow to a negative bit count
+        int[] hostile = { 1025, 2000, 268435456 };
+
+        for (int t = 0; t != storeTypes.length; t++)
+        {
+            for (int i = 0; i != hostile.length; i++)
+            {
+                KeyStore store = KeyStore.getInstance(storeTypes[t], BC);
+                try
+                {
+                    store.load(new ByteArrayInputStream(withPBMac1KeyLength(pkcs12WithPBMac1PBKdf2_a1, hostile[i])), password);
+                    fail(storeTypes[t] + ": excessive PBMAC1 keyLength accepted: " + hostile[i]);
+                }
+                catch (IOException e)
+                {
+                    isTrue(storeTypes[t] + ": unexpected message: " + e.getMessage(),
+                        e.getMessage().indexOf("keyLength " + hostile[i] + " greater than 1024") >= 0);
+                }
+            }
+
+            // the untouched vector (keyLength 32) still loads
+            KeyStore store = KeyStore.getInstance(storeTypes[t], BC);
+            store.load(new ByteArrayInputStream(pkcs12WithPBMac1PBKdf2_a1), password);
+        }
+    }
+
+    // Rewrite the PBKDF2 keyLength in the PBMAC1 MacData of a PFX encoding.
+    private static byte[] withPBMac1KeyLength(byte[] pfxEnc, int keyLength)
+        throws IOException
+    {
+        Pfx pfx = Pfx.getInstance(pfxEnc);
+        MacData mData = pfx.getMacData();
+        DigestInfo dInfo = mData.getMac();
+        PBMAC1Params pbmac1Params = PBMAC1Params.getInstance(dInfo.getAlgorithmId().getParameters());
+        PBKDF2Params kdfParams = PBKDF2Params.getInstance(pbmac1Params.getKeyDerivationFunc().getParameters());
+
+        PBKDF2Params rewritten = new PBKDF2Params(kdfParams.getSalt(), kdfParams.getIterationCount().intValue(),
+            keyLength, kdfParams.getPrf());
+        PBMAC1Params rebuilt = new PBMAC1Params(
+            new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBKDF2, rewritten), pbmac1Params.getMessageAuthScheme());
+
+        MacData macData = new MacData(
+            new DigestInfo(new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBMAC1, rebuilt), dInfo.getDigest()),
+            mData.getSalt(), mData.getIterationCount().intValue());
+
+        return new Pfx(pfx.getAuthSafe(), macData).getEncoded();
+    }
+
     private void testBCFKSLoad()
         throws Exception
     {
@@ -2845,6 +2905,7 @@ public class PKCS12StoreTest
         testPKCS12StoreFriendlyName();
         testIterationCount();
         testPBMac1PBKdf2();
+        testPBMac1KeyLengthBound();
         testPKCS12Store();
         testGOSTStore();
         testChainCycle();
