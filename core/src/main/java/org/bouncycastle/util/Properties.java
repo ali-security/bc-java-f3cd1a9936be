@@ -202,8 +202,13 @@ public class Properties
      * Upper bound on the PBKDF2 iteration count honoured when decrypting a PBES2-protected
      * PKCS#8 / PEM private key. The key-derivation parameters travel inside the (unauthenticated)
      * encrypted-key container, so an unbounded count makes decrypting attacker-supplied key
-     * material a CPU-exhaustion vector. Default 10,000,000, generous enough for deliberately
-     * strong settings. Read via {@link #asInteger(String, int)}.
+     * material a CPU-exhaustion vector. It also bounds the legacy PBES1 (PKCS#5 scheme 1) and
+     * PKCS#12 PBE families in the raw JCA provider: the {@code AlgorithmParameters} parse, and
+     * every {@code Cipher}, {@code Mac} and {@code SecretKeyFactory} derivation, whichever
+     * provider decoded the parameters. The PKCS#12 key store derives through the same provider
+     * code, so a {@code org.bouncycastle.pkcs12.max_it_count} raised above this bound needs this
+     * one raised too. Default 10,000,000, generous enough for deliberately strong settings. Read
+     * via {@link #asInteger(String, int)}.
      */
     public static final String PBE_MAX_ITERATION_COUNT = "org.bouncycastle.pbe.max_iteration_count";
 
